@@ -51,6 +51,7 @@ T_CART cart;
 /* Function prototypes */
 static void mapper_sega_w(uint32 data);
 static void mapper_ssf2_w(uint32 address, uint32 data);
+static void ssf2_init(void);
 static void mapper_wukong_w(uint32 address, uint32 data);
 static void mapper_realtec_w(uint32 address, uint32 data);
 static void mapper_seganet_w(uint32 address, uint32 data);
@@ -626,11 +627,13 @@ void md_cart_init(void)
 #endif
 
   /* detect special cartridges */
-  if(strstr(rominfo.domestic, "SUPER STREET FIGHTER2"))
+  if(strstr(rominfo.domestic, "SUPER STREET FIGHTER2") ||
+     (cart.romsize > 0x400000 && strstr(rominfo.product, "NETO-001")))
   {
-  	// SSF2 mapper
+  	// SSF2 mapper (+ optional SRAM register $A130F1 for Sonic Delta 40Mb hacks)
     cart.hw.bankshift = 1;
     cart.hw.time_w = mapper_ssf2_w;
+    ssf2_init();
   }
   else if(cart.romsize > 0x400000)
   {
@@ -873,6 +876,49 @@ static void mapper_sega_w(uint32 data)
    Super Street Fighter 2 ROM Bankswitch
    documented by Bart Trzynadlowski (http://www.trzy.org/files/ssf2.txt) 
 */
+static uint8 ssf2_bank[8];     /* current 512k bank of each window */
+static uint8 ssf2_sram_on;     /* SRAM currently mapped over window 4 ($200000) */
+
+static void ssf2_init(void)
+{
+  for (int i=0; i<8; i++) ssf2_bank[i] = i;
+  ssf2_sram_on = 0;
+}
+
+/* $A130F1: ROM/SRAM select (same behaviour as the official Sega mapper) */
+static void ssf2_sram_w(uint32 data)
+{
+  if (!sram.on) return;
+
+  if (data & 1)
+  {
+    ssf2_sram_on = 1;
+    mm68k.memory_map[0x20].base = sram.sram;
+    if (data & 2)
+    {
+      /* write protect */
+      mm68k.memory_map[0x20].write8  = m68k_unused_8_w;
+      mm68k.memory_map[0x20].write16 = m68k_unused_16_w;
+      zbank_memory_map[0x20].write   = zbank_unused_w;
+    }
+    else
+    {
+      mm68k.memory_map[0x20].write8  = NULL;
+      mm68k.memory_map[0x20].write16 = NULL;
+      zbank_memory_map[0x20].write   = NULL;
+    }
+  }
+  else
+  {
+    /* give $200000-$20ffff back to the ROM bank selected for window 4 */
+    ssf2_sram_on = 0;
+    mm68k.memory_map[0x20].base    = cart.rom + (ssf2_bank[4] << 19);
+    mm68k.memory_map[0x20].write8  = m68k_unused_8_w;
+    mm68k.memory_map[0x20].write16 = m68k_unused_16_w;
+    zbank_memory_map[0x20].write   = zbank_unused_w;
+  }
+}
+
 static void mapper_ssf2_w(uint32 address, uint32 data)
 {
   /* 8 x 512k banks */
@@ -882,12 +928,25 @@ static void mapper_ssf2_w(uint32 address, uint32 data)
   if (dst)
   {
     uint32 i;
+    uint32 first = dst;
     uint8 *src = cart.rom + (data << 19);
+
+    ssf2_bank[dst >> 3] = data;
 
     for (i=0; i<8; i++)
     {
       mm68k.memory_map[dst++].base = src + (i<<16);
     }
+
+    /* keep SRAM visible if it is mapped over this window */
+    if (ssf2_sram_on && first == 0x20)
+    {
+      mm68k.memory_map[0x20].base = sram.sram;
+    }
+  }
+  else if ((address & 0xff) == 0xf1)
+  {
+    ssf2_sram_w(data);
   }
 }
 
